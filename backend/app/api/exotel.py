@@ -276,6 +276,15 @@ async def verify_call_user(authorization: str) -> str:
     return user_id
 
 
+@router.get("/exotel/auth-check")
+async def check_call_authorization(
+    authorization: str = Header(default="", alias="Authorization"),
+):
+    """Verify a Supabase session and caller allowlist without initiating a call."""
+    user_id = await verify_call_user(authorization)
+    return {"authenticated": True, "authorized": True, "user_id": user_id}
+
+
 def enforce_call_rate_limit(user_id: str) -> None:
     """Basic per-process throttle; use a shared store before scaling to multiple instances."""
     now = time.monotonic()
