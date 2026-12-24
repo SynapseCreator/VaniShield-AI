@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Activity, AudioLines, Bell, ChevronRight,
   Clock3, FileAudio, FileCheck2, FolderOpen, Gauge,
-  LayoutDashboard, LockKeyhole, Menu, Network, Radio,
+  LayoutDashboard, LockKeyhole, Menu, Network, Phone, Radio,
   RefreshCw, Settings, Shield, ShieldAlert, ShieldCheck,
   Sparkles, UploadCloud, X, Zap
 } from 'lucide-react'
@@ -17,6 +17,7 @@ type Page =
   | 'Live Workflow'
   | 'System Health'
   | 'Call Vault'
+  | 'Voice Call'
   | 'Threat Intelligence'
   | 'AI Services'
   | 'Event Logs'
@@ -63,6 +64,7 @@ const navigation: { name: Page; icon: typeof LayoutDashboard; group: string }[] 
   { name: 'Overview', icon: LayoutDashboard, group: 'WORKSPACE' },
   { name: 'Analyze Audio', icon: AudioLines, group: 'WORKSPACE' },
   { name: 'Call Vault', icon: FolderOpen, group: 'WORKSPACE' },
+  { name: 'Voice Call', icon: Phone, group: 'WORKSPACE' },
   { name: 'Threat Intelligence', icon: ShieldAlert, group: 'INTELLIGENCE' },
   { name: 'AI Services', icon: Sparkles, group: 'INTELLIGENCE' },
   { name: 'Live Workflow', icon: Network, group: 'OPERATIONS' },
@@ -446,6 +448,8 @@ function App() {
                 onNavigate={setPage}
               />
             )}
+
+            {page === 'Voice Call' && <VoiceCallPage />}
 
             {page === 'Analyze Audio' && (
               <section className="space-y-6">
@@ -1020,6 +1024,62 @@ function ReportView({ report }: { report: Report }) {
   )
 }
 
+function VoiceCallPage() {
+  const [status, setStatus] = useState<{ exotel_configured: boolean; stream_configured: boolean; launch_auth_configured: boolean } | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [phone, setPhone] = useState('')
+
+  useEffect(() => {
+    let active = true
+    fetch(`${API}/api/v1/exotel/status`)
+      .then(async response => {
+        if (!response.ok) throw new Error(await apiError(response))
+        return response.json()
+      })
+      .then(data => { if (active) setStatus(data) })
+      .catch(err => { if (active) setError(err instanceof Error ? err.message : 'Unable to load Exotel status.') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [])
+
+  const statusRows = [
+    ['Exotel credentials', status?.exotel_configured],
+    ['Audio stream configuration', status?.stream_configured],
+    ['Server-side launch protection', status?.launch_auth_configured],
+  ] as const
+
+  return (
+    <div className="space-y-6">
+      <PageHeading eyebrow="EXOTEL INTEGRATION" title="Voice Call" subtitle="Prepare an outbound call and review the secure telephony integration status." />
+      <div className="grid gap-5 xl:grid-cols-[1.1fr_.9fr]">
+        <section className="panel p-5 md:p-7">
+          <div className="mb-5 flex items-center gap-3">
+            <div className="rounded-xl bg-violet-500/15 p-3 text-violet-300"><Phone size={22} /></div>
+            <div><h3 className="font-semibold">Start an outbound call</h3><p className="text-xs text-slate-500">International phone number format</p></div>
+          </div>
+          <label htmlFor="voice-call-number" className="mb-2 block text-xs text-slate-400">Destination number</label>
+          <input id="voice-call-number" type="tel" autoComplete="tel" placeholder="+ country code and number" value={phone} onChange={event => setPhone(event.target.value)} className="w-full rounded-xl border border-white/10 bg-[#111321] px-4 py-3 text-sm text-white outline-none focus:border-violet-400/60" />
+          <button type="button" disabled className="action-button primary-button mt-4 w-full" title="Call initiation requires authenticated user sessions on the backend.">
+            <Phone size={15} /> Start Call
+          </button>
+          <div className="mt-4 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-4 text-xs leading-relaxed text-amber-200">
+            Call initiation is currently locked. The existing backend endpoint requires a private launch token, and this frontend has no user-authentication flow to authorize callers safely. The token will not be placed in browser code. No call has been placed.
+          </div>
+          {phone && <p className="mt-3 text-[11px] text-slate-500">Number entered locally only; it has not been sent to the backend.</p>}
+        </section>
+        <section className="panel p-5 md:p-7">
+          <div className="mb-4 flex items-center justify-between"><h3 className="font-semibold">Exotel configuration</h3><button onClick={() => { setLoading(true); setError(''); fetch(`${API}/api/v1/exotel/status`).then(async r => { if (!r.ok) throw new Error(await apiError(r)); return r.json() }).then(setStatus).catch(e => setError(e instanceof Error ? e.message : 'Status unavailable')).finally(() => setLoading(false)) }} className="rounded-lg border border-white/10 p-2 text-slate-400" aria-label="Refresh Exotel status"><RefreshCw size={15} /></button></div>
+          {statusRows.map(([label, configured]) => <div key={label} className="flex items-center justify-between gap-3 border-b border-white/[0.06] py-3"><span className="text-xs text-slate-400">{label}</span><span className={`rounded-full px-2.5 py-1 text-[10px] ${loading ? 'bg-white/5 text-slate-400' : configured ? 'bg-emerald-400/10 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}>{loading ? 'Checking' : configured ? 'Configured' : 'Missing'}</span></div>)}
+          {error && <p className="mt-3 text-xs text-red-300">{error}</p>}
+          <p className="mt-4 text-[11px] leading-relaxed text-slate-500">Only configuration presence is reported. Secret values, API credentials and stream tokens are never returned to the browser.</p>
+        </section>
+      </div>
+    </div>
+  )
+}
+
+
 function OtherPage({
   page,
   health,
@@ -1043,12 +1103,14 @@ function OtherPage({
     'Live Workflow': 'Visual status of the currently implemented processing pipeline.',
     'System Health': 'Backend connectivity and application service availability.',
     'Call Vault': 'Saved call records and recordings. Storage API integration is not yet connected.',
+    'Voice Call': 'Outbound call controls and Exotel integration status.',
     'Threat Intelligence': 'Threat analysis capabilities and supported indicator categories.',
     'AI Services': 'Status of speech transcription and threat intelligence services.',
     'Event Logs': 'Operational event history. Persistent log retrieval is not yet connected.',
     'Settings': 'Frontend connection configuration and application information.',
     'Overview': '',
     'Analyze Audio': '',
+    'Voice Call': '',
   }
 
   const items =
