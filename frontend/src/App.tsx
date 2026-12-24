@@ -1086,7 +1086,7 @@ function VoiceCallPage() {
   async function startCall() {
     if (!accessToken || callBusy) return
     const number = phone.trim()
-    if (!/^\\+[1-9]\\d{7,14}$/.test(number)) {
+    if (!/^\+[1-9]\d{7,14}$/.test(number)) {
       setError('Enter a valid international phone number, including + and country code.')
       return
     }
@@ -1141,7 +1141,7 @@ function VoiceCallPage() {
               <div className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.035] p-3"><div><p className="text-[10px] text-slate-500">SIGNED IN AS</p><p className="mt-1 text-sm text-slate-200">{signedInEmail}</p></div><button type="button" onClick={() => void signOut()} className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-300">Sign out</button></div>
               <label htmlFor="voice-call-number" className="block text-xs text-slate-400">Destination number</label>
               <input id="voice-call-number" type="tel" autoComplete="tel" placeholder="+ country code and number" value={phone} onChange={event => setPhone(event.target.value)} className="w-full rounded-xl border border-white/10 bg-[#111321] px-4 py-3 text-sm text-white outline-none focus:border-violet-400/60" />
-              <button type="button" onClick={() => void startCall()} disabled={!canAttemptCall || callBusy || !/^\\+[1-9]\\d{7,14}$/.test(phone.trim())} className="action-button primary-button mt-2 w-full"><Phone size={15} /> {callBusy ? 'Requesting call…' : 'Start Call'}</button>
+              <button type="button" onClick={() => void startCall()} disabled={!canAttemptCall || callBusy || !/^\+[1-9]\d{7,14}$/.test(phone.trim())} className="action-button primary-button mt-2 w-full"><Phone size={15} /> {callBusy ? 'Requesting call…' : 'Start Call'}</button>
               {!canAttemptCall && <p className="text-[11px] text-amber-200">Call initiation is unavailable until all Exotel, Supabase Auth and approved-caller settings are configured.</p>}
               <p className="text-[11px] leading-relaxed text-slate-500">A confirmation prompt appears before the backend receives the number. The backend independently validates your session and caller approval.</p>
             </div>
