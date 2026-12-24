@@ -25,6 +25,27 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+@router.get("/exotel/status")
+async def exotel_configuration_status():
+    """Expose configuration presence only; never return secret values."""
+    exotel_configured = all((
+        settings.EXOTEL_ACCOUNT_SID,
+        settings.EXOTEL_API_KEY,
+        settings.EXOTEL_API_TOKEN,
+        settings.EXOTEL_CALLER_ID,
+    ))
+    stream_configured = all((
+        settings.EXOTEL_STREAM_TOKEN,
+        settings.EXOTEL_STREAM_BASE_URL,
+    )) and settings.EXOTEL_STREAM_BASE_URL.strip().startswith("wss://")
+
+    return {
+        "exotel_configured": bool(exotel_configured),
+        "stream_configured": bool(stream_configured),
+        "launch_auth_configured": bool(settings.CALL_LAUNCH_TOKEN),
+    }
+
+
 @router.websocket("/exotel/stream/{path_token}")
 @router.websocket("/exotel/stream")
 async def exotel_audio_stream(websocket: WebSocket, path_token: str = ""):
