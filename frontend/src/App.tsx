@@ -1180,7 +1180,7 @@ function OtherPage({
   events: MonitorEvent[]
   lastActivity: number | null
 }) {
-  const [exotelStatus, setExotelStatus] = useState<{ exotel_configured: boolean; stream_configured: boolean; launch_auth_configured: boolean } | null>(null)
+  const [exotelStatus, setExotelStatus] = useState<{ exotel_configured: boolean; stream_configured: boolean; supabase_auth_configured: boolean; call_allowlist_configured: boolean } | null>(null)
   const [exotelStatusLoading, setExotelStatusLoading] = useState(false)
   const [exotelStatusError, setExotelStatusError] = useState('')
 
@@ -1275,7 +1275,8 @@ function OtherPage({
             {[
               ['Exotel credentials', exotelStatus?.exotel_configured],
               ['Audio stream', exotelStatus?.stream_configured],
-              ['Server launch protection', exotelStatus?.launch_auth_configured],
+              ['Supabase Auth', exotelStatus?.supabase_auth_configured],
+              ['Approved caller allowlist', exotelStatus?.call_allowlist_configured],
             ].map(([label, configured]) => (
               <div key={String(label)} className="flex items-center justify-between gap-3 border-b border-white/[0.05] py-3">
                 <span className="text-xs text-slate-400">{label}</span>
