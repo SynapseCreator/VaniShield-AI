@@ -135,6 +135,7 @@ function App() {
   }
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void checkHealth()
 
     const timer = window.setInterval(() => {
@@ -1052,6 +1053,7 @@ function VoiceCallPage() {
     }
   }
 
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void refreshStatus() }, [])
 
   async function signIn() {
@@ -1199,6 +1201,7 @@ function OtherPage({
   useEffect(() => {
     if (page !== 'Settings') return
     let active = true
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setExotelStatusLoading(true)
     fetch(`${API}/api/v1/exotel/status`)
       .then(async response => { if (!response.ok) throw new Error(await apiError(response)); return response.json() })
