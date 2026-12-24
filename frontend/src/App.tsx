@@ -1066,10 +1066,22 @@ function VoiceCallPage() {
       const data = await response.json()
       if (!response.ok) throw new Error(data.msg || data.message || data.error_description || 'Sign-in failed. Check your credentials.')
       if (!data.access_token || !data.user?.id) throw new Error('Supabase did not return a valid user session.')
+      const verification = await fetch(`${API}/api/v1/exotel/auth-check`, {
+        headers: { Authorization: `Bearer ${data.access_token}` },
+        signal: AbortSignal.timeout(10000),
+      })
+      if (!verification.ok) {
+        const detail = await apiError(verification)
+        throw new Error(detail)
+      }
+      const authorization = await verification.json()
+      if (!authorization.authenticated || !authorization.authorized) {
+        throw new Error('This account is not authorised to place calls.')
+      }
       setAccessToken(data.access_token)
       setSignedInEmail(data.user.email || email.trim())
       setPassword('')
-      setNotice('Signed in. The backend will still verify that this account is authorised to place calls.')
+      setNotice('Supabase sign-in and backend caller authorization verified. No call has been placed.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.')
     } finally { setAuthBusy(false) }
