@@ -1023,7 +1023,7 @@ function ReportView({ report }: { report: Report }) {
 }
 
 function VoiceCallPage() {
-  const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\\/$/, '')
+  const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
   const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
   const authReady = Boolean(supabaseUrl && supabaseKey)
   const [status, setStatus] = useState<{ exotel_configured: boolean; stream_configured: boolean; supabase_auth_configured: boolean; call_allowlist_configured: boolean } | null>(null)
