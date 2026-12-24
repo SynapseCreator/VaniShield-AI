@@ -43,7 +43,8 @@ async def exotel_configuration_status():
     return {
         "exotel_configured": bool(exotel_configured),
         "stream_configured": bool(stream_configured),
-        "launch_auth_configured": bool(settings.CALL_LAUNCH_TOKEN),
+        "supabase_auth_configured": bool(settings.SUPABASE_URL and settings.SUPABASE_ANON_KEY),
+        "call_allowlist_configured": bool(settings.CALL_ALLOWED_USER_IDS.strip()),
     }
 
 
