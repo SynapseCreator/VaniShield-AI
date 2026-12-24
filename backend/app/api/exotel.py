@@ -296,7 +296,7 @@ async def initiate_outbound_call(
     enforce_call_rate_limit(user_id)
 
     number = request.to_number.strip()
-    if not re.fullmatch(r"\\+[1-9]\\d{7,14}", number):
+    if not re.fullmatch(r"\+[1-9]\d{7,14}", number):
         raise HTTPException(status_code=422, detail="Enter a valid international phone number including + and country code.")
 
     required = [
