@@ -1099,6 +1099,22 @@ function OtherPage({
   events: MonitorEvent[]
   lastActivity: number | null
 }) {
+  const [exotelStatus, setExotelStatus] = useState<{ exotel_configured: boolean; stream_configured: boolean; launch_auth_configured: boolean } | null>(null)
+  const [exotelStatusLoading, setExotelStatusLoading] = useState(false)
+  const [exotelStatusError, setExotelStatusError] = useState('')
+
+  useEffect(() => {
+    if (page !== 'Settings') return
+    let active = true
+    setExotelStatusLoading(true)
+    fetch(`${API}/api/v1/exotel/status`)
+      .then(async response => { if (!response.ok) throw new Error(await apiError(response)); return response.json() })
+      .then(data => { if (active) setExotelStatus(data) })
+      .catch(error => { if (active) setExotelStatusError(error instanceof Error ? error.message : 'Unable to load Exotel status.') })
+      .finally(() => { if (active) setExotelStatusLoading(false) })
+    return () => { active = false }
+  }, [page])
+
   const descriptions: Record<Page, string> = {
     'Live Workflow': 'Visual status of the currently implemented processing pipeline.',
     'System Health': 'Backend connectivity and application service availability.',
@@ -1172,6 +1188,23 @@ function OtherPage({
             Never put backend secrets or service-role keys in frontend
             environment variables.
           </p>
+          <div className="mt-6 border-t border-white/[0.07] pt-5">
+            <h3 className="mb-3 font-semibold">Exotel integration</h3>
+            {[
+              ['Exotel credentials', exotelStatus?.exotel_configured],
+              ['Audio stream', exotelStatus?.stream_configured],
+              ['Server launch protection', exotelStatus?.launch_auth_configured],
+            ].map(([label, configured]) => (
+              <div key={String(label)} className="flex items-center justify-between gap-3 border-b border-white/[0.05] py-3">
+                <span className="text-xs text-slate-400">{label}</span>
+                <span className={`rounded-full px-2.5 py-1 text-[10px] ${exotelStatusLoading ? 'bg-white/5 text-slate-400' : configured ? 'bg-emerald-400/10 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}>
+                  {exotelStatusLoading ? 'Checking' : configured ? 'Configured' : 'Missing / unavailable'}
+                </span>
+              </div>
+            ))}
+            {exotelStatusError && <p className="mt-3 text-xs text-red-300">{exotelStatusError}</p>}
+            <p className="mt-3 text-[11px] leading-relaxed text-slate-500">Only configuration presence is displayed. Secret values are never sent to the frontend.</p>
+          </div>
         </div>
       )}
 
