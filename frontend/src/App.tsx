@@ -1023,54 +1023,137 @@ function ReportView({ report }: { report: Report }) {
 }
 
 function VoiceCallPage() {
-  const [status, setStatus] = useState<{ exotel_configured: boolean; stream_configured: boolean; launch_auth_configured: boolean } | null>(null)
+  const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\\/$/, '')
+  const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
+  const authReady = Boolean(supabaseUrl && supabaseKey)
+  const [status, setStatus] = useState<{ exotel_configured: boolean; stream_configured: boolean; supabase_auth_configured: boolean; call_allowlist_configured: boolean } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [phone, setPhone] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [accessToken, setAccessToken] = useState('')
+  const [signedInEmail, setSignedInEmail] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
+  const [callBusy, setCallBusy] = useState(false)
+  const [notice, setNotice] = useState('')
 
-  useEffect(() => {
-    let active = true
-    fetch(`${API}/api/v1/exotel/status`)
-      .then(async response => {
-        if (!response.ok) throw new Error(await apiError(response))
-        return response.json()
+  async function refreshStatus() {
+    setLoading(true)
+    setError('')
+    try {
+      const response = await fetch(`${API}/api/v1/exotel/status`)
+      if (!response.ok) throw new Error(await apiError(response))
+      setStatus(await response.json())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load Exotel status.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { void refreshStatus() }, [])
+
+  async function signIn() {
+    if (!authReady || !email.trim() || !password) return
+    setAuthBusy(true); setError(''); setNotice('')
+    try {
+      const response = await fetch(`${supabaseUrl}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: supabaseKey },
+        body: JSON.stringify({ email: email.trim(), password }),
       })
-      .then(data => { if (active) setStatus(data) })
-      .catch(err => { if (active) setError(err instanceof Error ? err.message : 'Unable to load Exotel status.') })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [])
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.msg || data.message || data.error_description || 'Sign-in failed. Check your credentials.')
+      if (!data.access_token || !data.user?.id) throw new Error('Supabase did not return a valid user session.')
+      setAccessToken(data.access_token)
+      setSignedInEmail(data.user.email || email.trim())
+      setPassword('')
+      setNotice('Signed in. The backend will still verify that this account is authorised to place calls.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in.')
+    } finally { setAuthBusy(false) }
+  }
+
+  async function signOut() {
+    const token = accessToken
+    setAccessToken(''); setSignedInEmail(''); setNotice('')
+    if (token && authReady) {
+      try { await fetch(`${supabaseUrl}/auth/v1/logout`, { method: 'POST', headers: { apikey: supabaseKey, Authorization: `Bearer ${token}` } }) } catch { /* Local sign-out still succeeds. */ }
+    }
+  }
+
+  async function startCall() {
+    if (!accessToken || callBusy) return
+    const number = phone.trim()
+    if (!/^\\+[1-9]\\d{7,14}$/.test(number)) {
+      setError('Enter a valid international phone number, including + and country code.')
+      return
+    }
+    if (!window.confirm(`Place an outbound call to ${number}? This will initiate a real phone call.`)) return
+    setCallBusy(true); setError(''); setNotice('Submitting call request…')
+    try {
+      const response = await fetch(`${API}/api/v1/call`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify({ to_number: number }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail || data.message || `Call request failed (${response.status})`)
+      setNotice(data.message || 'Call request accepted by Exotel.')
+    } catch (err) {
+      setNotice('')
+      setError(err instanceof Error ? err.message : 'Unable to submit call request.')
+    } finally { setCallBusy(false) }
+  }
 
   const statusRows = [
     ['Exotel credentials', status?.exotel_configured],
     ['Audio stream configuration', status?.stream_configured],
-    ['Server-side launch protection', status?.launch_auth_configured],
+    ['Supabase Auth (backend)', status?.supabase_auth_configured],
+    ['Approved caller allowlist', status?.call_allowlist_configured],
+    ['Supabase Auth (frontend)', authReady],
   ] as const
+  const canAttemptCall = Boolean(accessToken && status?.exotel_configured && status?.stream_configured && status?.supabase_auth_configured && status?.call_allowlist_configured && authReady)
 
   return (
     <div className="space-y-6">
-      <PageHeading eyebrow="EXOTEL INTEGRATION" title="Voice Call" subtitle="Prepare an outbound call and review the secure telephony integration status." />
+      <PageHeading eyebrow="EXOTEL INTEGRATION" title="Voice Call" subtitle="Sign in with an approved account before initiating an outbound call." />
       <div className="grid gap-5 xl:grid-cols-[1.1fr_.9fr]">
         <section className="panel p-5 md:p-7">
           <div className="mb-5 flex items-center gap-3">
             <div className="rounded-xl bg-violet-500/15 p-3 text-violet-300"><Phone size={22} /></div>
-            <div><h3 className="font-semibold">Start an outbound call</h3><p className="text-xs text-slate-500">International phone number format</p></div>
+            <div><h3 className="font-semibold">{accessToken ? 'Start an outbound call' : 'Authorised sign-in required'}</h3><p className="text-xs text-slate-500">Outbound calls are restricted to approved Supabase accounts.</p></div>
           </div>
-          <label htmlFor="voice-call-number" className="mb-2 block text-xs text-slate-400">Destination number</label>
-          <input id="voice-call-number" type="tel" autoComplete="tel" placeholder="+ country code and number" value={phone} onChange={event => setPhone(event.target.value)} className="w-full rounded-xl border border-white/10 bg-[#111321] px-4 py-3 text-sm text-white outline-none focus:border-violet-400/60" />
-          <button type="button" disabled className="action-button primary-button mt-4 w-full" title="Call initiation requires authenticated user sessions on the backend.">
-            <Phone size={15} /> Start Call
-          </button>
-          <div className="mt-4 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-4 text-xs leading-relaxed text-amber-200">
-            Call initiation is currently locked. The existing backend endpoint requires a private launch token, and this frontend has no user-authentication flow to authorize callers safely. The token will not be placed in browser code. No call has been placed.
-          </div>
-          {phone && <p className="mt-3 text-[11px] text-slate-500">Number entered locally only; it has not been sent to the backend.</p>}
+          {!authReady ? (
+            <div className="rounded-xl border border-amber-400/20 bg-amber-400/[0.06] p-4 text-xs leading-relaxed text-amber-200">Supabase frontend configuration is missing. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to the Vercel project environment, then redeploy.</div>
+          ) : !accessToken ? (
+            <div className="space-y-3">
+              <label htmlFor="voice-auth-email" className="block text-xs text-slate-400">Account email</label>
+              <input id="voice-auth-email" type="email" autoComplete="username" placeholder="you@example.com" value={email} onChange={event => setEmail(event.target.value)} className="w-full rounded-xl border border-white/10 bg-[#111321] px-4 py-3 text-sm text-white outline-none focus:border-violet-400/60" />
+              <label htmlFor="voice-auth-password" className="block text-xs text-slate-400">Password</label>
+              <input id="voice-auth-password" type="password" autoComplete="current-password" placeholder="Supabase account password" value={password} onChange={event => setPassword(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void signIn() }} className="w-full rounded-xl border border-white/10 bg-[#111321] px-4 py-3 text-sm text-white outline-none focus:border-violet-400/60" />
+              <button type="button" onClick={() => void signIn()} disabled={authBusy || !email.trim() || !password} className="action-button primary-button mt-2 w-full">{authBusy ? 'Signing in…' : 'Sign in securely'}</button>
+              <p className="text-[11px] leading-relaxed text-slate-500">Use an existing Supabase Auth account. This page does not offer public sign-up. The access token is kept in memory for this page session only.</p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-white/[0.035] p-3"><div><p className="text-[10px] text-slate-500">SIGNED IN AS</p><p className="mt-1 text-sm text-slate-200">{signedInEmail}</p></div><button type="button" onClick={() => void signOut()} className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-300">Sign out</button></div>
+              <label htmlFor="voice-call-number" className="block text-xs text-slate-400">Destination number</label>
+              <input id="voice-call-number" type="tel" autoComplete="tel" placeholder="+ country code and number" value={phone} onChange={event => setPhone(event.target.value)} className="w-full rounded-xl border border-white/10 bg-[#111321] px-4 py-3 text-sm text-white outline-none focus:border-violet-400/60" />
+              <button type="button" onClick={() => void startCall()} disabled={!canAttemptCall || callBusy || !/^\\+[1-9]\\d{7,14}$/.test(phone.trim())} className="action-button primary-button mt-2 w-full"><Phone size={15} /> {callBusy ? 'Requesting call…' : 'Start Call'}</button>
+              {!canAttemptCall && <p className="text-[11px] text-amber-200">Call initiation is unavailable until all Exotel, Supabase Auth and approved-caller settings are configured.</p>}
+              <p className="text-[11px] leading-relaxed text-slate-500">A confirmation prompt appears before the backend receives the number. The backend independently validates your session and caller approval.</p>
+            </div>
+          )}
+          {notice && <p role="status" className="mt-4 rounded-lg bg-emerald-400/[0.07] p-3 text-xs text-emerald-200">{notice}</p>}
+          {error && <p role="alert" className="mt-4 rounded-lg bg-red-400/[0.07] p-3 text-xs text-red-200">{error}</p>}
         </section>
         <section className="panel p-5 md:p-7">
-          <div className="mb-4 flex items-center justify-between"><h3 className="font-semibold">Exotel configuration</h3><button onClick={() => { setLoading(true); setError(''); fetch(`${API}/api/v1/exotel/status`).then(async r => { if (!r.ok) throw new Error(await apiError(r)); return r.json() }).then(setStatus).catch(e => setError(e instanceof Error ? e.message : 'Status unavailable')).finally(() => setLoading(false)) }} className="rounded-lg border border-white/10 p-2 text-slate-400" aria-label="Refresh Exotel status"><RefreshCw size={15} /></button></div>
-          {statusRows.map(([label, configured]) => <div key={String(label)} className="flex items-center justify-between gap-3 border-b border-white/[0.06] py-3"><span className="text-xs text-slate-400">{label}</span><span className={`rounded-full px-2.5 py-1 text-[10px] ${loading ? 'bg-white/5 text-slate-400' : configured ? 'bg-emerald-400/10 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}>{loading ? 'Checking' : configured ? 'Configured' : 'Missing'}</span></div>)}
-          {error && <p className="mt-3 text-xs text-red-300">{error}</p>}
-          <p className="mt-4 text-[11px] leading-relaxed text-slate-500">Only configuration presence is reported. Secret values, API credentials and stream tokens are never returned to the browser.</p>
+          <div className="mb-4 flex items-center justify-between"><h3 className="font-semibold">Integration readiness</h3><button onClick={() => void refreshStatus()} className="rounded-lg border border-white/10 p-2 text-slate-400" aria-label="Refresh Exotel status"><RefreshCw size={15} /></button></div>
+          {statusRows.map(([label, configured]) => <div key={label} className="flex items-center justify-between gap-3 border-b border-white/[0.06] py-3"><span className="text-xs text-slate-400">{label}</span><span className={`rounded-full px-2.5 py-1 text-[10px] ${loading ? 'bg-white/5 text-slate-400' : configured ? 'bg-emerald-400/10 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}>{loading ? 'Checking' : configured ? 'Configured' : 'Missing'}</span></div>)}
+          {error && !status && <p className="mt-3 text-xs text-red-300">{error}</p>}
+          <p className="mt-4 text-[11px] leading-relaxed text-slate-500">Only configuration-presence flags are displayed. API credentials, service-role keys and stream tokens remain on the backend.</p>
         </section>
       </div>
     </div>
