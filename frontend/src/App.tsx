@@ -1151,6 +1151,8 @@ function OtherPage({
         ['Voice authenticity', 'Unverified', 'No endpoint confirmed'],
       ]
 
+  if (page === 'Voice Call') return <VoiceCallPage />
+
   if (page === 'Live Workflow') {
     return (
       <LiveWorkflow
