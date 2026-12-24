@@ -19,6 +19,8 @@ class Settings(BaseSettings):
 
     SUPABASE_URL: str = ""
     SUPABASE_SERVICE_KEY: str = ""
+    SUPABASE_ANON_KEY: str = ""
+    CALL_ALLOWED_USER_IDS: str = ""
     SUPABASE_BUCKET: str = "call-recordings"
     
     CALL_LAUNCH_TOKEN: str = ""
