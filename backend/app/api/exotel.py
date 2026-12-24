@@ -1,0 +1,316 @@
+import asyncio
+import base64
+import binascii
+import json
+import logging
+import re
+import secrets
+import uuid
+
+import httpx
+from fastapi import APIRouter, Header, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
+
+from app.config import settings
+from app.services.call_analysis import process_call_recording
+from app.services.call_storage import (
+    create_call_record,
+    finish_call_without_recording,
+    mark_consent_prompt_played,
+    save_call_recording,
+)
+from app.services.exotel_audio import send_consent_prompt
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+@router.websocket("/exotel/stream/{path_token}")
+@router.websocket("/exotel/stream")
+async def exotel_audio_stream(websocket: WebSocket, path_token: str = ""):
+    expected_token = settings.EXOTEL_STREAM_TOKEN
+    supplied_token = path_token or websocket.query_params.get("token", "")
+
+    logger.warning(
+        "WebSocket auth diagnostic | expected_present=%s | supplied_present=%s | expected_length=%d | supplied_length=%d | via_path=%s",
+        bool(expected_token),
+        bool(supplied_token),
+        len(expected_token),
+        len(supplied_token),
+        bool(path_token),
+    )
+
+    if not expected_token or not secrets.compare_digest(
+        expected_token, supplied_token
+    ):
+        logger.warning("Exotel WebSocket authentication rejected")
+        await websocket.close(code=1008)
+        return
+
+    logger.warning("Exotel WebSocket authentication accepted")
+    await websocket.accept()
+
+    call_sid = None
+    stream_sid = None
+    sample_rate = 8000
+    raw_audio = bytearray()
+
+    call_record_created = False
+    consent_prompt_played = False
+    consent_granted = False
+    consent_declined = False
+
+    try:
+        while True:
+            message = await websocket.receive_text()
+
+            try:
+                event = json.loads(message)
+            except json.JSONDecodeError:
+                logger.warning("Invalid Exotel JSON event.")
+                continue
+
+            event_type = event.get("event")
+
+            if event_type == "connected":
+                logger.warning("Exotel stream connected.")
+
+            elif event_type == "start":
+                start_data = event.get("start", {})
+                call_sid = start_data.get("call_sid") or str(uuid.uuid4())
+                stream_sid = event.get("stream_sid")
+
+                media_format = start_data.get("media_format", {})
+                sample_rate = int(media_format.get("sample_rate", "8000"))
+
+                # This MVP's prompt is encoded specifically for 8 kHz.
+                if sample_rate != 8000:
+                    raise ValueError(
+                        f"Expected 8000 Hz Exotel stream, got {sample_rate} Hz."
+                    )
+
+                if not stream_sid:
+                    raise ValueError("Exotel start event did not include stream_sid.")
+
+                await asyncio.to_thread(
+                    create_call_record, call_sid, start_data
+                )
+                call_record_created = True
+
+                logger.warning("Call started: %s", call_sid)
+
+                # Play the consent announcement before accepting recording consent.
+                await send_consent_prompt(websocket, stream_sid)
+                logger.warning("Consent announcement sent for %s", call_sid)
+
+            elif event_type == "mark":
+                mark_name = event.get("mark", {}).get("name")
+
+                if mark_name == "consent_prompt_finished" and call_sid:
+                    consent_prompt_played = True
+
+                    await asyncio.to_thread(
+                        mark_consent_prompt_played, call_sid
+                    )
+
+                    logger.warning(
+                        "Consent announcement playback confirmed: %s",
+                        call_sid,
+                    )
+
+            elif event_type == "dtmf":
+                digit = event.get("dtmf", {}).get("digit")
+
+                if not consent_prompt_played:
+                    logger.warning("DTMF ignored before prompt playback.")
+                    continue
+
+                if digit == "1" and not consent_declined:
+                    consent_granted = True
+                    logger.warning("Recording consent received: %s", call_sid)
+
+                elif digit == "2":
+                    consent_declined = True
+                    consent_granted = False
+                    raw_audio.clear()
+                    logger.warning("Recording declined: %s", call_sid)
+
+            elif event_type == "media":
+                if not consent_granted or consent_declined:
+                    continue
+
+                payload = event.get("media", {}).get("payload", "")
+                if not payload:
+                    continue
+
+                try:
+                    decoded = base64.b64decode(payload, validate=True)
+                except (binascii.Error, ValueError):
+                    logger.warning("Invalid audio frame received.")
+                    continue
+
+                raw_audio.extend(decoded)
+
+                max_bytes = sample_rate * 2 * 300
+                if len(raw_audio) > max_bytes:
+                    logger.warning("Five-minute recording limit reached.")
+                    break
+
+            elif event_type == "stop":
+                logger.warning("Exotel call ended: %s", call_sid)
+                break
+
+    except WebSocketDisconnect:
+        logger.warning("Exotel disconnected: %s", call_sid)
+
+    except Exception:
+        logger.exception("Exotel stream processing failed.")
+
+    finally:
+        if call_record_created and call_sid:
+            try:
+                if consent_granted and not consent_declined and raw_audio:
+                    path = await asyncio.to_thread(
+                        save_call_recording,
+                        call_sid,
+                        bytes(raw_audio),
+                        sample_rate,
+                    )
+                    logger.info("Recording saved: %s", path)
+
+                    # Automatically transcribe and analyse the saved recording.
+                    try:
+                        result = await process_call_recording(
+                            call_sid=call_sid,
+                            storage_path=path,
+                        )
+                        logger.info(
+                            "Automatic call analysis completed | call_sid=%s | threat_level=%s",
+                            call_sid,
+                            result["threat_analysis"]["threat_level"],
+                        )
+                    except Exception:
+                        # Keep the saved recording even if AI processing fails.
+                        logger.exception(
+                            "Automatic call analysis failed for call: %s",
+                            call_sid,
+                        )
+                else:
+                    await asyncio.to_thread(
+                        finish_call_without_recording, call_sid
+                    )
+                    logger.warning(
+                        "Call closed without saving audio: %s", call_sid
+                    )
+            except Exception:
+                logger.exception("Call finalization failed: %s", call_sid)
+
+
+class OutboundCallRequest(BaseModel):
+    to_number: str = Field(
+        ...,
+        description="Destination phone number in international format",
+    )
+
+
+@router.post("/call")
+async def initiate_outbound_call(
+    request: OutboundCallRequest,
+    launch_token: str = Header(
+        default="",
+        alias="X-VaniShield-Launch-Token",
+    ),
+):
+    # Protect this endpoint from unauthorized call requests.
+    if not settings.CALL_LAUNCH_TOKEN or not secrets.compare_digest(
+        launch_token,
+        settings.CALL_LAUNCH_TOKEN,
+    ):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    # Validate destination number.
+    number = request.to_number.strip()
+
+    if not re.fullmatch(r"\+?[1-9]\d{7,14}", number):
+        raise HTTPException(
+            status_code=422,
+            detail="Enter a valid international phone number.",
+        )
+
+    required = [
+        settings.EXOTEL_ACCOUNT_SID,
+        settings.EXOTEL_API_KEY,
+        settings.EXOTEL_API_TOKEN,
+        settings.EXOTEL_CALLER_ID,
+        settings.EXOTEL_STREAM_TOKEN,
+        settings.EXOTEL_STREAM_BASE_URL,
+    ]
+
+    if not all(required):
+        raise HTTPException(
+            status_code=500,
+            detail="Exotel configuration is incomplete.",
+        )
+
+    base_url = settings.EXOTEL_BASE_URL.rstrip("/")
+
+    endpoint = (
+        f"{base_url}/v1/Accounts/"
+        f"{settings.EXOTEL_ACCOUNT_SID}/Calls/connect"
+    )
+
+    stream_base_url = settings.EXOTEL_STREAM_BASE_URL.strip().rstrip("/")
+
+    if not stream_base_url.startswith("wss://"):
+        raise HTTPException(
+            status_code=500,
+            detail="Invalid Exotel WebSocket URL configuration.",
+        )
+
+    stream_url = f"{stream_base_url}/{settings.EXOTEL_STREAM_TOKEN}"
+
+    if len(stream_url) > 600:
+        raise HTTPException(
+            status_code=500,
+            detail="Exotel StreamUrl exceeds 600 characters.",
+        )
+
+    payload = {
+        "From": number,
+        "CallerId": settings.EXOTEL_CALLER_ID,
+        "StreamUrl": stream_url,
+        "StreamType": "bidirectional",
+        "Record": "false",
+        "TimeLimit": "300",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.post(
+                endpoint,
+                auth=(
+                    settings.EXOTEL_API_KEY,
+                    settings.EXOTEL_API_TOKEN,
+                ),
+                data=payload,
+            )
+
+        if response.status_code not in (200, 201, 202):
+            raise HTTPException(
+                status_code=502,
+                detail={
+                    "message": "Exotel rejected the call request.",
+                    "provider_status": response.status_code,
+                    "provider_response": response.text[:1500],
+        },
+        )
+        return {
+                "success": True,
+                "message": "Outbound call request accepted by Exotel.",
+                "provider_response": response.text[:2000],
+        }
+    except httpx.RequestError:
+            raise HTTPException(
+                status_code=502,
+                detail="Unable to connect to Exotel API.",
+        )
