@@ -449,8 +449,6 @@ function App() {
               />
             )}
 
-            {page === 'Voice Call' && <VoiceCallPage />}
-
             {page === 'Analyze Audio' && (
               <section className="space-y-6">
                 <PageHeading
