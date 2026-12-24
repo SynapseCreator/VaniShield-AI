@@ -1070,7 +1070,7 @@ function VoiceCallPage() {
         </section>
         <section className="panel p-5 md:p-7">
           <div className="mb-4 flex items-center justify-between"><h3 className="font-semibold">Exotel configuration</h3><button onClick={() => { setLoading(true); setError(''); fetch(`${API}/api/v1/exotel/status`).then(async r => { if (!r.ok) throw new Error(await apiError(r)); return r.json() }).then(setStatus).catch(e => setError(e instanceof Error ? e.message : 'Status unavailable')).finally(() => setLoading(false)) }} className="rounded-lg border border-white/10 p-2 text-slate-400" aria-label="Refresh Exotel status"><RefreshCw size={15} /></button></div>
-          {statusRows.map(([label, configured]) => <div key={label} className="flex items-center justify-between gap-3 border-b border-white/[0.06] py-3"><span className="text-xs text-slate-400">{label}</span><span className={`rounded-full px-2.5 py-1 text-[10px] ${loading ? 'bg-white/5 text-slate-400' : configured ? 'bg-emerald-400/10 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}>{loading ? 'Checking' : configured ? 'Configured' : 'Missing'}</span></div>)}
+          {statusRows.map(([label, configured]) => <div key={String(label)} className="flex items-center justify-between gap-3 border-b border-white/[0.06] py-3"><span className="text-xs text-slate-400">{label}</span><span className={`rounded-full px-2.5 py-1 text-[10px] ${loading ? 'bg-white/5 text-slate-400' : configured ? 'bg-emerald-400/10 text-emerald-300' : 'bg-amber-400/10 text-amber-300'}`}>{loading ? 'Checking' : configured ? 'Configured' : 'Missing'}</span></div>)}
           {error && <p className="mt-3 text-xs text-red-300">{error}</p>}
           <p className="mt-4 text-[11px] leading-relaxed text-slate-500">Only configuration presence is reported. Secret values, API credentials and stream tokens are never returned to the browser.</p>
         </section>
@@ -1126,7 +1126,6 @@ function OtherPage({
     'Settings': 'Frontend connection configuration and application information.',
     'Overview': '',
     'Analyze Audio': '',
-    'Voice Call': '',
   }
 
   const items =
