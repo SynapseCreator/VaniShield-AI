@@ -1024,7 +1024,7 @@ function ReportView({ report }: { report: Report }) {
   )
 }
 
-function LegacyVoiceCallPage() {
+export function LegacyVoiceCallPage() {
   const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
   const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
   const authReady = Boolean(supabaseUrl && supabaseKey)
