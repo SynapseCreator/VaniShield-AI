@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.exotel import router as exotel_router
+from app.api.local_calls import router as local_calls_router
 from app.api.routes import router
 from app.config import settings
 
@@ -32,6 +33,7 @@ app.add_middleware(
 
 app.include_router(router, prefix="/api/v1")
 app.include_router(exotel_router, prefix="/api/v1")
+app.include_router(local_calls_router, prefix="/api/v1")
 
 @app.get("/")
 async def root():
