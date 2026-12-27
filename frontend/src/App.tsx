@@ -8,6 +8,7 @@ import {
   Sparkles, UploadCloud, X, Zap
 } from 'lucide-react'
 import './App.css'
+import LocalVoiceCall from './VoiceCall'
 
 const API = (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8001').replace(/\/$/, '')
 
@@ -1023,7 +1024,7 @@ function ReportView({ report }: { report: Report }) {
   )
 }
 
-function VoiceCallPage() {
+function LegacyVoiceCallPage() {
   const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
   const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
   const authReady = Boolean(supabaseUrl && supabaseKey)
@@ -1247,7 +1248,7 @@ function OtherPage({
         ['Voice authenticity', 'Unverified', 'No endpoint confirmed'],
       ]
 
-  if (page === 'Voice Call') return <VoiceCallPage />
+  if (page === 'Voice Call') return <LocalVoiceCall />
 
   if (page === 'Live Workflow') {
     return (
