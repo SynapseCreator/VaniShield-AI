@@ -20,7 +20,7 @@ from app.services.call_storage import (
     mark_consent_prompt_played,
     save_call_recording,
 )
-from app.services.exotel_audio import send_consent_prompt
+from app.services.exotel_audio import inspect_consent_prompt, send_consent_prompt
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -45,6 +45,25 @@ async def exotel_configuration_status():
         "stream_configured": bool(stream_configured),
         "supabase_auth_configured": bool(settings.SUPABASE_URL and settings.SUPABASE_ANON_KEY),
         "call_allowlist_configured": bool(settings.CALL_ALLOWED_USER_IDS.strip()),
+    }
+
+
+@router.get("/exotel/diagnostics")
+async def exotel_diagnostics():
+    """Safe preview diagnostics: report local WAV validity and config presence only."""
+    prompt = inspect_consent_prompt()
+    stream_url = settings.EXOTEL_STREAM_BASE_URL.strip()
+    return {
+        "consent_prompt": prompt,
+        "stream_configured": bool(
+            settings.EXOTEL_STREAM_TOKEN
+            and stream_url.startswith("wss://")
+        ),
+        "stream_uses_render_preview": "vanishield-ai-pr-1.onrender.com" in stream_url,
+        "supabase_storage_configured": bool(
+            settings.SUPABASE_URL and settings.SUPABASE_SERVICE_KEY
+        ),
+        "supabase_bucket_configured": bool(settings.SUPABASE_BUCKET),
     }
 
 
