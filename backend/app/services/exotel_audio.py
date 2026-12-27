@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import wave
 from pathlib import Path
 
@@ -83,7 +84,7 @@ async def send_consent_prompt(websocket, stream_sid: str) -> int:
         if len(chunk) % FRAME_BYTES:
             chunk += b"\x00" * (FRAME_BYTES - len(chunk) % FRAME_BYTES)
 
-        await websocket.send_text(__import__("json").dumps({
+        await websocket.send_text(json.dumps({
             "event": "media",
             "sequence_number": str(sequence_number),
             "stream_sid": stream_sid,
