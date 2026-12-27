@@ -115,16 +115,24 @@ async def exotel_audio_stream(websocket: WebSocket, path_token: str = ""):
                 if not stream_sid:
                     raise ValueError("Exotel start event did not include stream_sid.")
 
-                await asyncio.to_thread(
-                    create_call_record, call_sid, start_data
+                logger.warning(
+                    "Exotel call start received | call_sid_present=%s | stream_sid_present=%s | sample_rate=%s",
+                    bool(call_sid),
+                    bool(stream_sid),
+                    sample_rate,
                 )
-                call_record_created = True
 
-                logger.warning("Call started: %s", call_sid)
+                # Never let a database outage prevent the caller hearing the consent prompt.
+                try:
+                    await asyncio.to_thread(create_call_record, call_sid, start_data)
+                    call_record_created = True
+                    logger.info("Call metadata row created.")
+                except Exception:
+                    logger.exception("Could not create call metadata row; continuing audio session.")
 
-                # Play the consent announcement before accepting recording consent.
+                # Send the consent prompt immediately after the stream starts.
                 await send_consent_prompt(websocket, stream_sid)
-                logger.warning("Consent announcement sent for %s", call_sid)
+                logger.warning("Consent announcement audio queued for playback.")
 
             elif event_type == "mark":
                 mark_name = event.get("mark", {}).get("name")
@@ -132,17 +140,21 @@ async def exotel_audio_stream(websocket: WebSocket, path_token: str = ""):
                 if mark_name == "consent_prompt_finished" and call_sid:
                     consent_prompt_played = True
 
-                    await asyncio.to_thread(
-                        mark_consent_prompt_played, call_sid
-                    )
+                    try:
+                        await asyncio.to_thread(mark_consent_prompt_played, call_sid)
+                    except Exception:
+                        # Supabase status updates must not break the live call or DTMF loop.
+                        logger.exception("Could not update consent-prompt status in Supabase.")
 
-                    logger.warning(
-                        "Consent announcement playback confirmed: %s",
-                        call_sid,
-                    )
+                    logger.warning("Consent announcement playback confirmed.")
 
             elif event_type == "dtmf":
-                digit = event.get("dtmf", {}).get("digit")
+                digit = str(event.get("dtmf", {}).get("digit", "")).strip()
+                logger.warning(
+                    "Exotel DTMF event received | digit=%s | prompt_played=%s",
+                    digit if digit in {"1", "2"} else "other",
+                    consent_prompt_played,
+                )
 
                 if not consent_prompt_played:
                     logger.warning("DTMF ignored before prompt playback.")
