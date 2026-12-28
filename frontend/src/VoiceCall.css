@@ -6,7 +6,7 @@
 .voice-call-page label{display:block;font-size:12px;font-weight:600;color:#aab6c9}
 .voice-call-page input,.voice-call-page select{width:100%;min-height:46px;border:1px solid rgba(148,163,184,.18);border-radius:11px;background:#0b1321;padding:11px 13px;color:#edf2fa;outline:none}
 .voice-call-page input:focus,.voice-call-page select:focus{border-color:#9b8cff;box-shadow:0 0 0 3px rgba(124,92,231,.13)}
-.voice-call-page .rounded-xl.bg-white\\/5{border:1px solid rgba(148,163,184,.12)}
+
 .voice-call-page>p:last-child{padding:0 4px;color:#748198;line-height:1.7}
 .voice-call-page button{transition:filter .16s ease,transform .16s ease}
 .voice-call-page button:hover{filter:brightness(1.12)}
