@@ -269,7 +269,29 @@ async def signalling_socket(ws: WebSocket):
                         call["transcript_parts"].append(transcript)
                         report = await analyse_threat(transcript)
                         call["reports"].append({"transcript": transcript, "analysis": report, "at": time.time()})
-                        call["final_report"] = report
+                        all_indicators = []
+                        seen_evidence = set()
+                        all_recommendations = []
+                        for item in call["reports"]:
+                            for indicator in item["analysis"].get("indicators", []):
+                                key = (indicator.get("category"), indicator.get("evidence"))
+                                if key not in seen_evidence:
+                                    seen_evidence.add(key)
+                                    all_indicators.append(indicator)
+                            for recommendation in item["analysis"].get("recommendations", []):
+                                if recommendation not in all_recommendations:
+                                    all_recommendations.append(recommendation)
+                        levels = [item["analysis"].get("threat_level", "low") for item in call["reports"]]
+                        overall = "high" if "high" in levels else ("moderate" if "moderate" in levels else ("unclear" if "unclear" in levels and set(levels) == {"unclear"} else "low"))
+                        call["final_report"] = {
+                            "status": "completed",
+                            "threat_level": overall,
+                            "summary": f"Aggregated assessment across {len(call['reports'])} twelve-second analysis windows.",
+                            "indicators": all_indicators,
+                            "recommendations": all_recommendations,
+                            "disclaimer": "AI-assisted assessment, not proof of fraud or caller identity.",
+                            "windows_analyzed": len(call["reports"]),
+                        }
                         await _save_call(call)
                         await _notify_call(call, {"type": "analysis", "call_id": cid, "transcript": transcript, "threat_analysis": report})
                 except Exception as exc:
