@@ -282,13 +282,13 @@ async def signalling_socket(ws: WebSocket):
                     call["ended_epoch"] = time.time()
                     await _save_call(call, completed=True)
                     await _notify_call(call, {"type": "recording_saved", "call_id": cid})
+                    active_calls.pop(cid, None)
                 except Exception as exc:
                     log.warning("Recording upload failed: %s", type(exc).__name__)
                     await _send(peer, {"type": "error", "message": "Recording upload failed. Keep this session open and retry."})
             elif kind == "hangup":
                 if call and uid in (call.get("caller"), call.get("callee")):
                     await _notify_call(call, {"type": "call_ended", "call_id": cid, "reason": "hangup"})
-                    active_calls.pop(cid, None)
                     pending_calls.pop(cid, None)
     except (WebSocketDisconnect, asyncio.TimeoutError):
         pass
