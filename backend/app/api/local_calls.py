@@ -257,7 +257,7 @@ async def signalling_socket(ws: WebSocket):
                 if other:
                     await _send(other, {"type": kind, "call_id": cid, "from": uid, "payload": payload})
             elif kind == "analysis_window":
-                if not call or call.get("status") != "active" or not call.get("consent") or not call.get("monitoring_enabled"):
+                if not call or uid != call.get("callee") or call.get("status") != "active" or not call.get("consent") or not call.get("monitoring_enabled"):
                     continue
                 try:
                     raw = base64.b64decode(msg.get("audio", ""), validate=True)
