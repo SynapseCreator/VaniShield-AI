@@ -1024,7 +1024,7 @@ function ReportView({ report }: { report: Report }) {
   )
 }
 
-function LegacyVoiceCallPage() {
+export function LegacyVoiceCallPage() {
   const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/$/, '')
   const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
   const authReady = Boolean(supabaseUrl && supabaseKey)
@@ -1215,7 +1215,7 @@ function OtherPage({
   const descriptions: Record<Page, string> = {
     'Live Workflow': 'Visual status of the currently implemented processing pipeline.',
     'System Health': 'Backend connectivity and application service availability.',
-    'Call Vault': 'Saved call records and recordings. Storage API integration is not yet connected.',
+    'Call Vault': 'Consent-based browser call records, recordings and threat reports. Administrator access required.',
     'Voice Call': 'Outbound call controls and Exotel integration status.',
     'Threat Intelligence': 'Threat analysis capabilities and supported indicator categories.',
     'AI Services': 'Status of speech transcription and threat intelligence services.',
@@ -1248,7 +1248,7 @@ function OtherPage({
         ['Voice authenticity', 'Unverified', 'No endpoint confirmed'],
       ]
 
-  if (page === 'Voice Call') return <LocalVoiceCall />
+  if (page === 'Voice Call' || page === 'Call Vault') return <LocalVoiceCall />
 
   if (page === 'Live Workflow') {
     return (
