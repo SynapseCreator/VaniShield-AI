@@ -10,7 +10,7 @@ export default function VoiceCall(){
  const [name,setName]=useState(''),[uid,setUid]=useState(''),[code,setCode]=useState(''),[admin,setAdmin]=useState('')
  const [online,setOnline]=useState(false),[isAdmin,setIsAdmin]=useState(false),[users,setUsers]=useState<any[]>([]),[target,setTarget]=useState('')
  const [incoming,setIncoming]=useState<any>(null),[consent,setConsent]=useState<any>(null),[callId,setCallId]=useState(''),[state,setState]=useState('idle'),[muted,setMuted]=useState(false),[error,setError]=useState(''),[result,setResult]=useState<any>(null),[monitoring,setMonitoring]=useState(false),[vault,setVault]=useState<any[]>([])
- const ws=useRef<WebSocket|null>(null),adminFlag=useRef(false),pc=useRef<RTCPeerConnection|null>(null),local=useRef<MediaStream|null>(null),combined=useRef<MediaStream|null>(null),remote=useRef<MediaStream|null>(null),fullRecorder=useRef<MediaRecorder|null>(null),fullParts=useRef<Blob[]>([]),windowRecorder=useRef<MediaRecorder|null>(null),windowTimer=useRef<any>(null),call=useRef(''),adminCode=useRef('')
+ const ws=useRef<WebSocket|null>(null),adminFlag=useRef(false),monitoringRef=useRef(false),pc=useRef<RTCPeerConnection|null>(null),local=useRef<MediaStream|null>(null),combined=useRef<MediaStream|null>(null),remote=useRef<MediaStream|null>(null),fullRecorder=useRef<MediaRecorder|null>(null),fullParts=useRef<Blob[]>([]),windowRecorder=useRef<MediaRecorder|null>(null),windowTimer=useRef<any>(null),call=useRef(''),adminCode=useRef('')
  const send=useCallback((x:any)=>{if(ws.current?.readyState===WebSocket.OPEN)ws.current.send(JSON.stringify(x))},[])
  const stopMedia=useCallback(()=>{if(windowTimer.current)clearInterval(windowTimer.current);windowTimer.current=null;try{windowRecorder.current?.stop()}catch{};try{fullRecorder.current?.stop()}catch{};pc.current?.close();pc.current=null;local.current?.getTracks().forEach(t=>t.stop());remote.current?.getTracks().forEach(t=>t.stop());local.current=null;remote.current=null;combined.current=null},[])
  const finishRecording=useCallback(async()=>{const rec=fullRecorder.current;if(rec&&rec.state!=='inactive'){await new Promise<void>(resolve=>{rec.addEventListener('stop',()=>resolve(),{once:true});rec.stop()})}const blob=new Blob(fullParts.current,{type:rec?.mimeType||'audio/webm'});if(blob.size&&call.current)send({type:'recording_complete',call_id:call.current,audio:await b64(blob),mime_type:blob.type})},[send])
@@ -20,7 +20,7 @@ export default function VoiceCall(){
   setError('');adminCode.current=admin;const s=new WebSocket(WS);ws.current=s
   s.onopen=()=>s.send(JSON.stringify({type:'register',name,user_id:uid,access_code:code,admin_code:admin}))
   s.onmessage=async e=>{const m=JSON.parse(e.data)
-   if(m.type==='registered'){setOnline(true);setIsAdmin(m.is_admin);adminFlag.current=Boolean(m.is_admin);setMonitoring(Boolean(m.monitoring_enabled))}
+   if(m.type==='registered'){setOnline(true);setIsAdmin(m.is_admin);adminFlag.current=Boolean(m.is_admin);setMonitoring(Boolean(m.monitoring_enabled));monitoringRef.current=Boolean(m.monitoring_enabled)}
    if(m.type==='presence'){setUsers(m.users||[]);if(!target&&m.users?.length)setTarget(m.users.find((u:any)=>u.user_id!==uid)?.user_id||'')}
    if(m.type==='incoming_call'){setIncoming(m);setCallId(m.call_id);setState('incoming')}
    if(m.type==='consent_required'){setConsent(m);setState('consent')}
@@ -28,7 +28,7 @@ export default function VoiceCall(){
    if(m.type==='offer'){await ensurePeer();await pc.current!.setRemoteDescription(m.payload);const answer=await pc.current!.createAnswer();await pc.current!.setLocalDescription(answer);send({type:'answer',call_id:m.call_id,payload:pc.current!.localDescription})}
    if(m.type==='answer'){await pc.current?.setRemoteDescription(m.payload)}
    if(m.type==='ice_candidate'&&m.payload)try{await pc.current?.addIceCandidate(m.payload)}catch{}
-   if(m.type==='monitoring_changed'){setMonitoring(m.enabled);if(!m.enabled){try{windowRecorder.current?.stop()}catch{};if(windowTimer.current)clearTimeout(windowTimer.current);windowTimer.current=null}else if(combined.current){startWindowRecorder('audio/webm;codecs=opus')}}
+   if(m.type==='monitoring_changed'){setMonitoring(m.enabled);monitoringRef.current=Boolean(m.enabled);if(!m.enabled){try{windowRecorder.current?.stop()}catch{};if(windowTimer.current)clearTimeout(windowTimer.current);windowTimer.current=null}else if(combined.current){startWindowRecorder('audio/webm;codecs=opus')}}
    if(m.type==='analysis'){setResult(m)}
    if(m.type==='analysis_error'||m.type==='error')setError(m.message)
    if(m.type==='recording_saved')setError('Recording and call report saved to Call Vault.')
@@ -51,11 +51,11 @@ export default function VoiceCall(){
   combined.current=new MediaStream(tracks)
   const mime=MediaRecorder.isTypeSupported('audio/webm;codecs=opus')?'audio/webm;codecs=opus':'audio/webm'
   const full=new MediaRecorder(combined.current,{mimeType:mime});fullParts.current=[];full.ondataavailable=e=>{if(e.data.size)fullParts.current.push(e.data)};full.start();fullRecorder.current=full
-  if(monitoring)startWindowRecorder(mime)
+  if(monitoringRef.current)startWindowRecorder(mime)
  }
  function startWindowRecorder(mime:string){
-  if(!combined.current||!monitoring||windowTimer.current)return
-  const rotate=()=>{if(!combined.current||!monitoring)return;const r=new MediaRecorder(combined.current,{mimeType:mime});windowRecorder.current=r;const chunks:Blob[]=[];r.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};r.onstop=async()=>{const blob=new Blob(chunks,{type:mime});if(blob.size&&call.current&&monitoring)send({type:'analysis_window',call_id:call.current,audio:await b64(blob)})};r.start();windowTimer.current=setTimeout(()=>{if(r.state==='recording')r.stop();windowTimer.current=null;rotate()},12000)}
+  if(!combined.current||!monitoringRef.current||windowTimer.current)return
+  const rotate=()=>{if(!combined.current||!monitoring)return;const r=new MediaRecorder(combined.current,{mimeType:mime});windowRecorder.current=r;const chunks:Blob[]=[];r.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};r.onstop=async()=>{const blob=new Blob(chunks,{type:mime});if(blob.size&&call.current&&monitoringRef.current)send({type:'analysis_window',call_id:call.current,audio:await b64(blob)})};r.start();windowTimer.current=setTimeout(()=>{if(r.state==='recording')r.stop();windowTimer.current=null;rotate()},12000)}
   rotate()
  }
  async function startPeer(offerer:boolean){
@@ -67,7 +67,7 @@ export default function VoiceCall(){
  function accept(){if(!incoming)return;send({type:'accept_call',call_id:incoming.call_id})}
  function consentChoice(yes:boolean){if(!consent)return;send({type:'consent_response',call_id:consent.call_id,consent:yes});if(!yes){setConsent(null);setState('idle');setError('You declined call recording and AI analysis. Neither will run.')}else{setConsent(null);setState('connecting')}}
  async function hangup(){const cid=call.current||callId;await finishRecording();send({type:'hangup',call_id:cid});cleanup()}
- async function toggleMonitoring(next:boolean){try{const r=await fetch(API+'/api/v1/call/monitoring',{method:'PUT',headers:{'Content-Type':'application/json','X-Call-Admin-Code':adminCode.current},body:JSON.stringify({enabled:next})});const d=await r.json();if(!r.ok)throw Error(d.detail);setMonitoring(d.monitoring_enabled)}catch(e:any){setError(e.message||'Could not change monitoring setting')}}
+ async function toggleMonitoring(next:boolean){try{const r=await fetch(API+'/api/v1/call/monitoring',{method:'PUT',headers:{'Content-Type':'application/json','X-Call-Admin-Code':adminCode.current},body:JSON.stringify({enabled:next})});const d=await r.json();if(!r.ok)throw Error(d.detail);setMonitoring(d.monitoring_enabled);monitoringRef.current=Boolean(d.monitoring_enabled)}catch(e:any){setError(e.message||'Could not change monitoring setting')}}
  async function loadVault(){try{const r=await fetch(API+'/api/v1/call/vault',{headers:{'X-Call-Admin-Code':adminCode.current}});const d=await r.json();if(!r.ok)throw Error(d.detail);setVault(d.calls||[])}catch(e:any){setError(e.message||'Call Vault unavailable')}}
  async function openRecording(id:string){const r=await fetch(API+'/api/v1/call/vault/'+id+'/recording',{headers:{'X-Call-Admin-Code':adminCode.current}});const d=await r.json();if(!r.ok){setError(d.detail||'Recording unavailable');return}window.open(d.signed_url,'_blank','noopener,noreferrer')}
  return <div className="voice-call-page mx-auto max-w-4xl space-y-5"><header><p className="text-xs tracking-widest text-violet-300">PEER-TO-PEER WEBRTC</p><h1 className="text-2xl font-bold">VaniShield Voice</h1><p className="text-sm text-slate-400">Browser-to-browser audio · backend signalling only</p></header>
