@@ -8,7 +8,7 @@ import uuid
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -228,7 +228,7 @@ async def signalling_socket(ws: WebSocket):
                 call.update({
                     "status": "active", "consent": True, "monitoring_enabled": monitoring_enabled,
                     "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    "started_epoch": time.time(), "transcript_parts": [], "reports": [],
+                    "started_epoch": time.time(), "transcript_parts": [], "reports": [], "recording_token": secrets.token_urlsafe(32),
                 })
                 try:
                     call["db_id"] = await _create_call_record(call)
@@ -239,7 +239,13 @@ async def signalling_socket(ws: WebSocket):
                     continue
                 pending_calls.pop(cid, None)
                 active_calls[cid] = call
-                await _notify_call(call, {"type": "call_active", "call_id": cid, "monitoring_enabled": monitoring_enabled})
+                callee_peer = connected_users.get(call["callee"])
+                caller_peer = connected_users.get(call["caller"])
+                active_message = {"type": "call_active", "call_id": cid, "monitoring_enabled": monitoring_enabled}
+                if callee_peer:
+                    await _send(callee_peer, {**active_message, "recording_token": call["recording_token"]})
+                if caller_peer:
+                    await _send(caller_peer, active_message)
             elif kind in ("offer", "answer", "ice_candidate"):
                 if not call or uid not in (call.get("caller"), call.get("callee")):
                     continue
@@ -269,24 +275,6 @@ async def signalling_socket(ws: WebSocket):
                 except Exception as exc:
                     log.warning("Window analysis failed: %s", type(exc).__name__)
                     await _send(peer, {"type": "analysis_error", "message": "Analysis window failed; the call can continue."})
-            elif kind == "recording_complete":
-                if not call or call.get("status") != "active" or not call.get("consent") or uid != call.get("callee"):
-                    continue
-                try:
-                    audio = base64.b64decode(msg.get("audio", ""), validate=True)
-                    if len(audio) > 100_000_000:
-                        await _send(peer, {"type": "error", "message": "Recording exceeds the upload limit."})
-                        continue
-                    await _upload_recording(call, audio, str(msg.get("mime_type", "audio/webm")))
-                    call["ended_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    call["ended_epoch"] = time.time()
-                    await _save_call(call, completed=True)
-                    await _notify_call(call, {"type": "recording_saved", "call_id": cid})
-                    await _notify_call(call, {"type": "call_ended", "call_id": cid, "reason": "recording_saved"})
-                    active_calls.pop(cid, None)
-                except Exception as exc:
-                    log.warning("Recording upload failed: %s", type(exc).__name__)
-                    await _send(peer, {"type": "error", "message": "Recording upload failed. Keep this session open and retry."})
             elif kind == "hangup":
                 if call and uid in (call.get("caller"), call.get("callee")):
                     await _notify_call(call, {"type": "call_ended", "call_id": cid, "reason": "hangup"})
@@ -312,6 +300,38 @@ async def _broadcast_presence():
             await _send(p, data)
         except Exception:
             pass
+
+
+@router.post("/recording/{call_id}")
+async def upload_complete_recording(
+    call_id: str,
+    request: Request,
+    x_recording_token: str = Header(default="", alias="X-Recording-Token"),
+):
+    call = active_calls.get(call_id)
+    if not call or call.get("status") != "active" or not call.get("consent"):
+        raise HTTPException(404, "Active consented call not found.")
+    if not _match(x_recording_token, call.get("recording_token", "")):
+        raise HTTPException(403, "Invalid recording upload token.")
+    if call.get("recording_uploaded"):
+        return {"status": "already_saved"}
+    audio = await request.body()
+    if not audio or len(audio) > 100_000_000:
+        raise HTTPException(413, "Recording is empty or exceeds the 100 MB limit.")
+    mime = request.headers.get("content-type", "audio/webm")
+    try:
+        await _upload_recording(call, audio, mime)
+        call["ended_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        call["ended_epoch"] = time.time()
+        await _save_call(call, completed=True)
+        call["recording_uploaded"] = True
+        await _notify_call(call, {"type": "recording_saved", "call_id": call_id})
+        await _notify_call(call, {"type": "call_ended", "call_id": call_id, "reason": "recording_saved"})
+        active_calls.pop(call_id, None)
+        return {"status": "saved"}
+    except Exception as exc:
+        log.warning("Recording upload failed: %s", type(exc).__name__)
+        raise HTTPException(502, "Recording could not be saved. Keep the call session open and retry.") from exc
 
 
 @router.get("/vault")
