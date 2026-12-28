@@ -282,6 +282,7 @@ async def signalling_socket(ws: WebSocket):
                     call["ended_epoch"] = time.time()
                     await _save_call(call, completed=True)
                     await _notify_call(call, {"type": "recording_saved", "call_id": cid})
+                    await _notify_call(call, {"type": "call_ended", "call_id": cid, "reason": "recording_saved"})
                     active_calls.pop(cid, None)
                 except Exception as exc:
                     log.warning("Recording upload failed: %s", type(exc).__name__)
