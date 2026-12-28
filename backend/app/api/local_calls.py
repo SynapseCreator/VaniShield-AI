@@ -1,119 +1,336 @@
-import asyncio, base64, io, json, logging, secrets, time, wave
-from dataclasses import dataclass
+import asyncio
+import base64
+import json
+import logging
+import secrets
+import time
+import uuid
 from typing import Any
+
+import httpx
 from fastapi import APIRouter, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
+
 from app.config import settings
 from app.services.audio_transcription import transcribe_audio
 from app.services.threat_intelligence import analyse_threat
 
-log=logging.getLogger(__name__)
-router=APIRouter(prefix="/call",tags=["Local browser calling"])
-SAMPLE_RATE=16000
-WINDOW_BYTES=SAMPLE_RATE*2*5
-connected_users: dict[str, Any]={}
-pending_calls: dict[str, dict]={}
-active_calls: dict[str, dict]={}
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/call", tags=["Local browser calling"])
+connected_users: dict[str, dict[str, Any]] = {}
+pending_calls: dict[str, dict[str, Any]] = {}
+active_calls: dict[str, dict[str, Any]] = {}
+monitoring_enabled = False
+WINDOW_SECONDS = 12
+MAX_SIGNAL_BYTES = 256_000
 
-def matches(value: str, expected: str)->bool:
-    return bool(expected) and secrets.compare_digest(value.encode(),expected.encode())
 
-async def send(peer, data):
-    await peer["ws"].send_json(data)
+def _match(value: str, expected: str) -> bool:
+    return bool(expected) and secrets.compare_digest(value.encode(), expected.encode())
 
-async def broadcast():
-    data={"type":"presence","users":[{"user_id":p["user_id"],"name":p["name"],"is_admin":p["is_admin"]} for p in connected_users.values()]}
-    for p in list(connected_users.values()):
-        try: await send(p,data)
-        except Exception: pass
+
+def _admin(value: str) -> bool:
+    return _match(value, settings.LOCAL_CALL_ADMIN_CODE)
+
+
+async def _send(peer: dict, payload: dict) -> None:
+    await peer["ws"].send_json(payload)
+
+
+async def _notify_call(call: dict, payload: dict) -> None:
+    for uid in (call.get("caller"), call.get("callee")):
+        peer = connected_users.get(uid)
+        if peer:
+            try:
+                await _send(peer, payload)
+            except Exception:
+                pass
+
+
+async def _supabase_request(method: str, path: str, *, content=None, headers=None):
+    if not settings.SUPABASE_URL or not settings.SUPABASE_SERVICE_KEY:
+        raise RuntimeError("Supabase server configuration is missing.")
+    base = settings.SUPABASE_URL.rstrip("/")
+    h = {
+        "apikey": settings.SUPABASE_SERVICE_KEY,
+        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}",
+    }
+    if headers:
+        h.update(headers)
+    async with httpx.AsyncClient(timeout=60) as client:
+        response = await client.request(method, base + path, headers=h, content=content)
+    if response.is_error:
+        raise RuntimeError(f"Supabase request failed ({response.status_code}).")
+    return response
+
+
+async def _create_call_record(call: dict) -> str:
+    row = {
+        "provider": "local_webrtc",
+        "provider_call_id": call["id"],
+        "direction": "inbound",
+        "call_status": "in_progress",
+        "started_at": call["started_at"],
+        "consent_prompt_played": True,
+        "consent_confirmed": True,
+    }
+    response = await _supabase_request(
+        "POST", "/rest/v1/calls",
+        content=json.dumps(row),
+        headers={"Content-Type": "application/json", "Prefer": "return=representation"},
+    )
+    data = response.json()
+    if not data:
+        raise RuntimeError("Supabase did not return a call record.")
+    return data[0]["id"]
+
+
+async def _save_call(call: dict, *, completed: bool = False) -> None:
+    if not call.get("db_id"):
+        return
+    patch = {
+        "transcript": "\n".join(call.get("transcript_parts", [])),
+        "threat_analysis": call.get("final_report") or {"windows": call.get("reports", [])},
+        "call_status": "completed" if completed else "in_progress",
+        "ended_at": call.get("ended_at"),
+        "duration_seconds": max(0, int((call.get("ended_epoch") or time.time()) - call["started_epoch"])),
+    }
+    await _supabase_request(
+        "PATCH", f"/rest/v1/calls?id=eq.{call['db_id']}",
+        content=json.dumps(patch),
+        headers={"Content-Type": "application/json", "Prefer": "return=minimal"},
+    )
+
+
+async def _upload_recording(call: dict, audio: bytes, mime: str) -> None:
+    if not audio or not call.get("db_id"):
+        raise RuntimeError("Recording or call record is missing.")
+    path = f"{call['db_id']}/{call['id']}.webm"
+    bucket = settings.SUPABASE_BUCKET or "call-recordings"
+    await _supabase_request(
+        "POST", f"/storage/v1/object/{bucket}/{path}",
+        content=audio,
+        headers={"Content-Type": mime or "audio/webm", "x-upsert": "true"},
+    )
+    await _supabase_request(
+        "PATCH", f"/rest/v1/calls?id=eq.{call['db_id']}",
+        content=json.dumps({
+            "recording_storage_path": path,
+            "recording_mime_type": mime or "audio/webm",
+            "recording_size_bytes": len(audio),
+        }),
+        headers={"Content-Type": "application/json", "Prefer": "return=minimal"},
+    )
+
 
 @router.get("/local/status")
-async def status():
-    return {"mode":"local-browser-calling","access_code_configured":bool(settings.LOCAL_CALL_ACCESS_CODE),"admin_code_configured":bool(settings.LOCAL_CALL_ADMIN_CODE),"transport":"websocket-pcm16-16khz-mono","online_users":[{"user_id":p["user_id"],"name":p["name"],"is_admin":p["is_admin"]} for p in connected_users.values()]}
+async def local_status():
+    return {
+        "mode": "browser-webrtc",
+        "transport": "peer-to-peer-webrtc",
+        "monitoring_enabled": monitoring_enabled,
+        "access_code_configured": bool(settings.LOCAL_CALL_ACCESS_CODE),
+        "admin_code_configured": bool(settings.LOCAL_CALL_ADMIN_CODE),
+        "supabase_configured": bool(settings.SUPABASE_URL and settings.SUPABASE_SERVICE_KEY),
+        "online_users": [
+            {"user_id": p["user_id"], "name": p["name"], "is_admin": p["is_admin"]}
+            for p in connected_users.values()
+        ],
+    }
+
 
 class DialRequest(BaseModel):
-    target_user_id: str=Field(min_length=1,max_length=80)
-    caller_name: str="VaniShield AI"
+    target_user_id: str = Field(min_length=1, max_length=80)
+    caller_name: str = Field(default="VaniShield user", max_length=80)
+
+
+class MonitoringRequest(BaseModel):
+    enabled: bool
+
+
+@router.put("/monitoring")
+async def set_monitoring(req: MonitoringRequest, x_call_admin_code: str = Header(default="", alias="X-Call-Admin-Code")):
+    global monitoring_enabled
+    if not _admin(x_call_admin_code):
+        raise HTTPException(403, "Admin access required.")
+    monitoring_enabled = req.enabled
+    for call in active_calls.values():
+        call["monitoring_enabled"] = monitoring_enabled
+        await _notify_call(call, {"type": "monitoring_changed", "enabled": monitoring_enabled})
+    return {"monitoring_enabled": monitoring_enabled}
+
 
 @router.post("/outbound")
-async def outbound(req:DialRequest,x_call_admin_code:str=Header(default="",alias="X-Call-Admin-Code")):
-    if not matches(x_call_admin_code,settings.LOCAL_CALL_ADMIN_CODE): raise HTTPException(401,"Invalid admin access code.")
-    peer=connected_users.get(req.target_user_id)
-    if not peer: raise HTTPException(404,"User is not online.")
-    cid=secrets.token_urlsafe(18)
-    pending_calls[cid]={"target":req.target_user_id,"status":"ringing"}
-    await send(peer,{"type":"incoming_call","call_id":cid,"caller_name":req.caller_name,"timeout_seconds":30})
-    async def expire():
-        await asyncio.sleep(30)
-        c=pending_calls.get(cid)
-        if c and c["status"]=="ringing":
-            pending_calls.pop(cid,None)
-            try: await send(peer,{"type":"call_ended","call_id":cid,"reason":"timeout"})
-            except Exception: pass
-    asyncio.create_task(expire())
-    return {"status":"ringing","call_id":cid}
+async def outbound(req: DialRequest, x_call_admin_code: str = Header(default="", alias="X-Call-Admin-Code")):
+    if not _admin(x_call_admin_code):
+        raise HTTPException(403, "Admin access required.")
+    target = connected_users.get(req.target_user_id)
+    if not target:
+        raise HTTPException(404, "User is not online.")
+    caller = next((p for p in connected_users.values() if p["is_admin"]), None)
+    if not caller:
+        raise HTTPException(409, "Connect the admin browser before placing a call.")
+    cid = secrets.token_urlsafe(18)
+    pending_calls[cid] = {
+        "id": cid, "caller": caller["user_id"], "callee": req.target_user_id,
+        "status": "ringing", "created": time.time(), "caller_name": req.caller_name,
+    }
+    await _send(target, {"type": "incoming_call", "call_id": cid, "caller_name": req.caller_name})
+    return {"status": "ringing", "call_id": cid}
+
 
 @router.websocket("/ws")
-async def socket(ws:WebSocket):
-    await ws.accept(); peer=None; current=None; audio=bytearray()
+async def signalling_socket(ws: WebSocket):
+    await ws.accept()
+    peer = None
     try:
-        hello=json.loads(await asyncio.wait_for(ws.receive_text(),15))
-        if hello.get("type")!="register": await ws.close(code=4400); return
-        uid=str(hello.get("user_id","")).strip()[:80]; name=str(hello.get("name","")).strip()[:80]
-        if not uid or not name or not matches(str(hello.get("access_code","")),settings.LOCAL_CALL_ACCESS_CODE):
-            await ws.send_json({"type":"error","message":"Invalid access code or user details."}); await ws.close(code=4401); return
-        peer={"user_id":uid,"name":name,"ws":ws,"is_admin":matches(str(hello.get("admin_code","")),settings.LOCAL_CALL_ADMIN_CODE)}
-        old=connected_users.get(uid)
-        if old:
-            try: await old["ws"].close(code=4001)
-            except Exception: pass
-        connected_users[uid]=peer
-        await send(peer,{"type":"registered","user_id":uid,"is_admin":peer["is_admin"]}); await broadcast()
+        hello = json.loads(await asyncio.wait_for(ws.receive_text(), 15))
+        if hello.get("type") != "register":
+            await ws.close(code=4400)
+            return
+        uid = str(hello.get("user_id", "")).strip()[:80]
+        name = str(hello.get("name", "")).strip()[:80]
+        if not uid or not name or not _match(str(hello.get("access_code", "")), settings.LOCAL_CALL_ACCESS_CODE):
+            await ws.send_json({"type": "error", "message": "Invalid access code or user details."})
+            await ws.close(code=4401)
+            return
+        peer = {"user_id": uid, "name": name, "ws": ws, "is_admin": _admin(str(hello.get("admin_code", "")))}
+        previous = connected_users.get(uid)
+        if previous:
+            try:
+                await previous["ws"].close(code=4001)
+            except Exception:
+                pass
+        connected_users[uid] = peer
+        await _send(peer, {"type": "registered", "user_id": uid, "is_admin": peer["is_admin"], "monitoring_enabled": monitoring_enabled})
+        await _broadcast_presence()
         while True:
-            msg=json.loads(await ws.receive_text()); kind=msg.get("type")
-            if kind=="heartbeat": await send(peer,{"type":"heartbeat"})
-            elif kind in ("accept_call","decline_call"):
-                cid=str(msg.get("call_id","")); call=pending_calls.get(cid)
-                if not call or call["target"]!=uid or call["status"]!="ringing":
-                    await send(peer,{"type":"error","message":"Call expired or unavailable."}); continue
-                if kind=="decline_call":
-                    pending_calls.pop(cid,None); await send(peer,{"type":"call_ended","call_id":cid,"reason":"declined"})
-                else:
-                    call["status"]="active"; active_calls[cid]={"target":uid}; current=cid
-                    await send(peer,{"type":"call_active","call_id":cid,"sample_rate":SAMPLE_RATE})
-                    await send(peer,{"type":"bot_greeting","text":"Hello. VaniShield AI is listening. Please tell me what happened."})
-            elif kind=="hangup":
-                cid=str(msg.get("call_id") or current or ""); active_calls.pop(cid,None); pending_calls.pop(cid,None); current=None; audio.clear()
-                await send(peer,{"type":"call_ended","call_id":cid,"reason":"hangup"})
-            elif kind=="audio" and current and current in active_calls:
-                try: chunk=base64.b64decode(msg.get("payload",""),validate=True)
-                except Exception: continue
-                if not chunk or len(chunk)>64000: continue
-                audio.extend(chunk)
-                while len(audio)>=WINDOW_BYTES:
-                    window=bytes(audio[:WINDOW_BYTES]); del audio[:WINDOW_BYTES]
-                    asyncio.create_task(analyse_window(peer,current,window))
-    except (WebSocketDisconnect,asyncio.TimeoutError): pass
-    except Exception: log.exception("Local call socket failed")
+            msg = json.loads(await ws.receive_text())
+            kind = msg.get("type")
+            cid = str(msg.get("call_id", ""))
+            call = active_calls.get(cid) or pending_calls.get(cid)
+            if kind == "heartbeat":
+                await _send(peer, {"type": "heartbeat"})
+            elif kind == "accept_call":
+                call = pending_calls.get(cid)
+                if not call or call["callee"] != uid or time.time() - call["created"] > 40:
+                    await _send(peer, {"type": "error", "message": "Call expired or unavailable."})
+                    continue
+                call["status"] = "consent_pending"
+                await _send(peer, {"type": "consent_required", "call_id": cid, "disclosure": "The caller requests permission to record this call and analyze its audio for potential scam indicators. If you agree, the complete call audio and transcript will be stored in VaniShield Call Vault for authorized administrators. You may decline; declining disables recording and AI analysis."})
+            elif kind == "consent_response":
+                if not call or call.get("callee") != uid or call.get("status") != "consent_pending":
+                    continue
+                if not bool(msg.get("consent")):
+                    pending_calls.pop(cid, None)
+                    await _notify_call(call, {"type": "call_ended", "call_id": cid, "reason": "consent_declined"})
+                    continue
+                call.update({
+                    "status": "active", "consent": True, "monitoring_enabled": monitoring_enabled,
+                    "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "started_epoch": time.time(), "transcript_parts": [], "reports": [],
+                })
+                try:
+                    call["db_id"] = await _create_call_record(call)
+                except Exception as exc:
+                    log.warning("Call record creation failed: %s", type(exc).__name__)
+                    await _notify_call(call, {"type": "error", "message": "Secure call storage is unavailable; call not started."})
+                    pending_calls.pop(cid, None)
+                    continue
+                pending_calls.pop(cid, None)
+                active_calls[cid] = call
+                await _notify_call(call, {"type": "call_active", "call_id": cid, "monitoring_enabled": monitoring_enabled})
+            elif kind in ("offer", "answer", "ice_candidate"):
+                if not call or uid not in (call.get("caller"), call.get("callee")):
+                    continue
+                payload = msg.get("payload")
+                if len(json.dumps(payload)) > MAX_SIGNAL_BYTES:
+                    continue
+                other_id = call["callee"] if uid == call["caller"] else call["caller"]
+                other = connected_users.get(other_id)
+                if other:
+                    await _send(other, {"type": kind, "call_id": cid, "from": uid, "payload": payload})
+            elif kind == "analysis_window":
+                if not call or call.get("status") != "active" or not call.get("consent") or not call.get("monitoring_enabled"):
+                    continue
+                try:
+                    raw = base64.b64decode(msg.get("audio", ""), validate=True)
+                    if len(raw) > 2_000_000:
+                        continue
+                    stt = await transcribe_audio(raw, "window.webm")
+                    transcript = (stt.get("transcript") or "").strip()
+                    if transcript:
+                        call["transcript_parts"].append(transcript)
+                        report = await analyse_threat(transcript)
+                        call["reports"].append({"transcript": transcript, "analysis": report, "at": time.time()})
+                        call["final_report"] = report
+                        await _save_call(call)
+                        await _notify_call(call, {"type": "analysis", "call_id": cid, "transcript": transcript, "threat_analysis": report})
+                except Exception as exc:
+                    log.warning("Window analysis failed: %s", type(exc).__name__)
+                    await _send(peer, {"type": "analysis_error", "message": "Analysis window failed; the call can continue."})
+            elif kind == "recording_complete":
+                if not call or call.get("status") != "active" or not call.get("consent") or uid != call.get("callee"):
+                    continue
+                try:
+                    audio = base64.b64decode(msg.get("audio", ""), validate=True)
+                    if len(audio) > 100_000_000:
+                        await _send(peer, {"type": "error", "message": "Recording exceeds the upload limit."})
+                        continue
+                    await _upload_recording(call, audio, str(msg.get("mime_type", "audio/webm")))
+                    call["ended_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    call["ended_epoch"] = time.time()
+                    await _save_call(call, completed=True)
+                    await _notify_call(call, {"type": "recording_saved", "call_id": cid})
+                except Exception as exc:
+                    log.warning("Recording upload failed: %s", type(exc).__name__)
+                    await _send(peer, {"type": "error", "message": "Recording upload failed. Keep this session open and retry."})
+            elif kind == "hangup":
+                if call and uid in (call.get("caller"), call.get("callee")):
+                    await _notify_call(call, {"type": "call_ended", "call_id": cid, "reason": "hangup"})
+                    active_calls.pop(cid, None)
+                    pending_calls.pop(cid, None)
+    except (WebSocketDisconnect, asyncio.TimeoutError):
+        pass
+    except Exception:
+        log.exception("WebRTC signalling socket failed")
     finally:
         if peer and connected_users.get(peer["user_id"]) is peer:
-            connected_users.pop(peer["user_id"],None); await broadcast()
-        if current: active_calls.pop(current,None); pending_calls.pop(current,None)
+            connected_users.pop(peer["user_id"], None)
+            await _broadcast_presence()
+        for cid, call in list(active_calls.items()):
+            if peer and peer["user_id"] in (call.get("caller"), call.get("callee")):
+                call["status"] = "interrupted"
+                await _notify_call(call, {"type": "peer_disconnected", "call_id": cid})
 
-async def analyse_window(peer,cid,pcm):
-    if cid not in active_calls:return
-    buf=io.BytesIO()
-    with wave.open(buf,"wb") as wav:
-        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(SAMPLE_RATE); wav.writeframes(pcm)
-    try:
-        stt=await transcribe_audio(audio_data=buf.getvalue(),filename="live-window.wav",language=None)
-        transcript=(stt.get("transcript") or "").strip()
-        if not transcript:return
-        result=await analyse_threat(transcript)
-        if cid in active_calls and connected_users.get(peer["user_id"]) is peer:
-            guidance=result.get("summary") or "Stay alert and verify the speaker's identity."
-            await send(peer,{"type":"analysis","call_id":cid,"transcript":transcript,"threat_analysis":result,"spoken_guidance":guidance})
-    except Exception as exc:
-        log.warning("Live analysis failed: %s",type(exc).__name__)
-        try: await send(peer,{"type":"analysis_error","message":"Live analysis is temporarily unavailable."})
-        except Exception: pass
+
+async def _broadcast_presence():
+    data = {"type": "presence", "users": [{"user_id": p["user_id"], "name": p["name"], "is_admin": p["is_admin"]} for p in connected_users.values()]}
+    for p in list(connected_users.values()):
+        try:
+            await _send(p, data)
+        except Exception:
+            pass
+
+
+@router.get("/vault")
+async def call_vault(x_call_admin_code: str = Header(default="", alias="X-Call-Admin-Code")):
+    if not _admin(x_call_admin_code):
+        raise HTTPException(403, "Admin access required.")
+    response = await _supabase_request("GET", "/rest/v1/calls?provider=eq.local_webrtc&select=*&order=created_at.desc&limit=100")
+    return {"calls": response.json()}
+
+
+@router.get("/vault/{call_id}/recording")
+async def vault_recording(call_id: str, x_call_admin_code: str = Header(default="", alias="X-Call-Admin-Code")):
+    if not _admin(x_call_admin_code):
+        raise HTTPException(403, "Admin access required.")
+    response = await _supabase_request("GET", f"/rest/v1/calls?id=eq.{call_id}&provider=eq.local_webrtc&select=recording_storage_path")
+    rows = response.json()
+    if not rows or not rows[0].get("recording_storage_path"):
+        raise HTTPException(404, "Recording not found.")
+    path = rows[0]["recording_storage_path"]
+    bucket = settings.SUPABASE_BUCKET or "call-recordings"
+    signed = await _supabase_request("POST", f"/storage/v1/object/sign/{bucket}/{path}", content=json.dumps({"expiresIn": 300}), headers={"Content-Type": "application/json"})
+    data = signed.json()
+    return {"signed_url": settings.SUPABASE_URL.rstrip("/") + "/storage/v1" + data.get("signedURL", "")}
